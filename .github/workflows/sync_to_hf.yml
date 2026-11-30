@@ -12,5 +12,5 @@ jobs:
       - uses: huggingface/hub-sync@v0.3.0
         with:
           github_repo_id: ${{ github.repository }}
-          huggingface_repo_id: /my-cloud-space
+          huggingface_repo_id: Maddiechatter/my-cloud-space
           hf_token: ${{ secrets.HF_TOKEN }}
