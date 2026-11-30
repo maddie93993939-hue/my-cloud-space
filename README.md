@@ -1,12 +1,11 @@
 ---
 title: My Cloud Space
-emoji: 🚀
-colorFrom: blue
-colorTo: indigo
-sdk: static
-app_file: index.html
+emoji: 🛰️
+colorFrom: indigo
+colorTo: purple
+sdk: docker
+app_port: 7860
 pinned: false
 ---
 
-# My Cloud Space
-Synced automatically from GitHub (`maddie93993939-hue/my-cloud-space`).
+Private chat + image front-end over Hugging Face Inference Providers.

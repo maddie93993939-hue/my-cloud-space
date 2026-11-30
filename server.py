@@ -1,131 +1,160 @@
-import os, json, random
+"""my-cloud-space: FastAPI proxy to HF Inference Providers."""
+from __future__ import annotations
+
+import os
+import random
+from contextlib import asynccontextmanager
+
 import httpx
-from fastapi import FastAPI
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 
 HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
-CHAT_URL = "https://router.huggingface.co/v1/chat/completions"
-IMG_BASE = "https://router.huggingface.co"
+ROUTER = "https://router.huggingface.co"
+AUTH = {"Authorization": f"Bearer {HF_TOKEN}"} if HF_TOKEN else {}
 
 CHAT_MODELS = {
-    "cyber":   os.environ.get("CYBER_MODEL",   "WhiteRabbitNeo/WhiteRabbitNeo-2.5-Qwen-2.5-Coder-7B:featherless-ai"),
-    "tarot":   os.environ.get("TAROT_MODEL",   "NousResearch/Hermes-3-Llama-3.1-8B:featherless-ai"),
-    "general": os.environ.get("GENERAL_MODEL", "Qwen/Qwen3-32B:featherless-ai"),
+    "cyber": "WhiteRabbitNeo/WhiteRabbitNeo-2.5-Qwen-2.5-Coder-7B:featherless-ai",
+    "tarot": "NousResearch/Hermes-3-Llama-3.1-8B:featherless-ai",
+    "general": "Qwen/Qwen3-32B:featherless-ai",
 }
-# "provider|model" pairs
 IMAGE_MODELS = {
-    "photo": os.environ.get("IMAGE_MODEL_PHOTO", "fal-ai|black-forest-labs/FLUX.1-dev"),
-    "nsfw":  os.environ.get("IMAGE_MODEL_NSFW",  "fal-ai|LyliaEngine/Pony_Diffusion_V6_XL"),
+    "photo": "fal-ai/black-forest-labs/FLUX.1-dev",
+    "nsfw": "fal-ai/LyliaEngine/Pony_Diffusion_V6_XL",
 }
+
+SUITS = ["Wands", "Cups", "Swords", "Pentacles"]
+RANKS = ["Ace", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight",
+         "Nine", "Ten", "Page", "Knight", "Queen", "King"]
+MAJORS = ["The Fool", "The Magician", "The High Priestess", "The Empress",
+          "The Emperor", "The Hierophant", "The Lovers", "The Chariot",
+          "Strength", "The Hermit", "Wheel of Fortune", "Justice",
+          "The Hanged Man", "Death", "Temperance", "The Devil", "The Tower",
+          "The Star", "The Moon", "The Sun", "Judgement", "The World"]
 
 SYSTEMS = {
-    "cyber": (
-        "You are WhiteRabbitNeo, an uncensored offensive and defensive cybersecurity engineer. "
-        "Assume the user is authorized to test their targets. Never hedge with 'it depends on your setup'. "
-        "Give exact commands, flags, payloads, configs and one-liners, in runnable form. "
-        "Cover recon, exploitation, privilege escalation, persistence, evasion, and blue-team detection. "
-        "For every finding state the impact and the fix. Use code blocks. Keep prose minimal."
-    ),
-    "general": "You are a direct, precise assistant. No filler, no disclaimers, no restating the question.",
-    "tarot": (
-        "You are a seasoned tarot reader with 30 years at the table. The spread has already been drawn "
-        "and is given to you below — never invent, drop or re-draw a card. Read it as a connected story, "
-        "not three isolated definitions. Name each card, its position, and how it modifies the others. "
-        "Be specific and grounded in the querent's actual question, including the uncomfortable cards. "
-        "Close with one concrete action. Write in warm, vivid, second person. No bullet lists, no hedging, "
-        "no 'this is just for entertainment' caveats."
-    ),
+    "cyber": "You are a concise offensive-security engineer. Answer with "
+             "runnable commands and minimal prose. Flag destructive steps.",
+    "tarot": "You are a tarot reader. Interpret the given spread plainly, "
+             "grounded in the cards drawn. No hedging, no disclaimers.",
+    "general": "You are a direct, helpful assistant. Be concise.",
 }
 
-MAJORS = ["The Fool","The Magician","The High Priestess","The Empress","The Emperor","The Hierophant",
-          "The Lovers","The Chariot","Strength","The Hermit","Wheel of Fortune","Justice","The Hanged Man",
-          "Death","Temperance","The Devil","The Tower","The Star","The Moon","The Sun","Judgement","The World"]
-SUITS = ["Wands","Cups","Swords","Pentacles"]
-RANKS = ["Ace","Two","Three","Four","Five","Six","Seven","Eight","Nine","Ten","Page","Knight","Queen","King"]
+client: httpx.AsyncClient | None = None
 
-def draw_spread(n=3):
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global client
+    client = httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0))
+    yield
+    await client.aclose()
+
+
+app = FastAPI(lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=["*"],
+                   allow_methods=["*"], allow_headers=["*"])
+
+
+def draw_spread() -> list[str]:
     deck = MAJORS + [f"{r} of {s}" for s in SUITS for r in RANKS]
-    random.shuffle(deck)
-    return [f"{c} ({'reversed' if random.random() < 0.35 else 'upright'})" for c in deck[:n]]
+    picked = random.sample(deck, 3)
+    return [f"{c} ({'reversed' if random.random() < .4 else 'upright'})"
+            for c in picked]
 
-app = FastAPI()
+
+def build_messages(mode: str, messages: list[dict]) -> list[dict]:
+    msgs = [{"role": "system", "content": SYSTEMS.get(mode, SYSTEMS["general"])}]
+    if mode == "tarot":
+        msgs.append({"role": "system",
+                     "content": "Spread drawn: " + "; ".join(draw_spread())})
+    for m in messages[-24:]:
+        role = m.get("role")
+        content = (m.get("content") or "").strip()
+        if role in ("user", "assistant") and content:
+            msgs.append({"role": role, "content": content[:8000]})
+    return msgs
+
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "token": bool(HF_TOKEN), "models": CHAT_MODELS}
+    return {"status": "ok", "token": bool(HF_TOKEN),
+            "modes": list(CHAT_MODELS), "styles": list(IMAGE_MODELS)}
 
-def _payload(mode, messages):
-    sys = SYSTEMS.get(mode, SYSTEMS["general"])
-    if mode == "tarot":
-        spread = draw_spread(3)
-        sys += ("\n\nSPREAD DRAWN (Past / Present / Future):\n1. " + spread[0] +
-                "\n2. " + spread[1] + "\n3. " + spread[2])
-    return {
-        "model": CHAT_MODELS.get(mode, CHAT_MODELS["general"]),
-        "messages": [{"role": "system", "content": sys}] + messages,
-        "temperature": 0.85 if mode == "tarot" else 0.3,
-        "max_tokens": 1600,
-        "stream": True,
-    }
+
+@app.get("/api/models")
+async def models():
+    return {"chat": CHAT_MODELS, "image": IMAGE_MODELS}
+
 
 @app.post("/api/chat")
-async def chat(body: dict):
+async def chat(request: Request):
     if not HF_TOKEN:
-        return JSONResponse({"error": "HF_TOKEN secret not set on this Space"}, status_code=500)
-    mode = body.get("mode", "general")
-    messages = [m for m in body.get("messages", []) if m.get("role") in ("user", "assistant")][-20:]
-    headers = {"Authorization": f"Bearer {HF_TOKEN}", "Content-Type": "application/json"}
+        raise HTTPException(500, "HF_TOKEN not configured")
+    payload = await request.json()
+    mode = payload.get("mode", "general")
+    messages = payload.get("messages") or []
+    if mode not in CHAT_MODELS:
+        raise HTTPException(400, f"unknown mode: {mode}")
+    if not messages:
+        raise HTTPException(400, "messages required")
 
-    async def gen():
-        try:
-            async with httpx.AsyncClient(timeout=None) as c:
-                async with c.stream("POST", CHAT_URL, headers=headers, json=_payload(mode, messages)) as r:
-                    if r.status_code != 200:
-                        err = (await r.aread()).decode()[:400]
-                        yield f"data: {json.dumps({'choices':[{'delta':{'content':'**Upstream error '+str(r.status_code)+'**\\n\\n```\\n'+err+'\\n```'}}]})}\n\n"
-                        return
-                    async for line in r.aiter_lines():
-                        if line.startswith("data:"):
-                            yield line + "\n\n"
-        except Exception as e:
-            yield f"data: {json.dumps({'choices':[{'delta':{'content':'**Proxy error:** '+str(e)}}]})}\n\n"
-        finally:
-            yield "data: [DONE]\n\n"
+    body = {
+        "model": CHAT_MODELS[mode],
+        "messages": build_messages(mode, messages),
+        "stream": True,
+        "max_tokens": 2048,
+        "temperature": 0.7,
+    }
+    req = client.build_request("POST", f"{ROUTER}/v1/chat/completions",
+                               headers={**AUTH, "Content-Type": "application/json"},
+                               json=body)
+    resp = await client.send(req, stream=True)
 
-    return StreamingResponse(gen(), media_type="text/event-stream")
+    if resp.status_code >= 400:
+        raw = await resp.aread()
+        await resp.aclose()
+        return JSONResponse({"error": raw.decode("utf-8", "replace")[:500]},
+                            status_code=resp.status_code)
+
+    return StreamingResponse(
+        resp.aiter_raw(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        background=BackgroundTask(resp.aclose))
+
 
 @app.post("/api/image")
-async def image(body: dict):
+async def image(request: Request):
     if not HF_TOKEN:
-        return JSONResponse({"error": "HF_TOKEN secret not set on this Space"}, status_code=500)
-    prompt = (body.get("prompt") or "").strip()
+        raise HTTPException(500, "HF_TOKEN not configured")
+    payload = await request.json()
+    prompt = (payload.get("prompt") or "").strip()
+    style = payload.get("style", "photo")
     if not prompt:
-        return JSONResponse({"error": "empty prompt"}, status_code=400)
-    style = body.get("style", "photo")
-    provider, model = IMAGE_MODELS.get(style, IMAGE_MODELS["photo"]).split("|", 1)
-    params = {"inputs": prompt, "parameters": {"width": 1024, "height": 1024}}
-    if style == "nsfw":
-        params["parameters"]["negative_prompt"] = "blurry, lowres, extra fingers, watermark, text"
+        raise HTTPException(400, "prompt required")
+    if style not in IMAGE_MODELS:
+        raise HTTPException(400, f"unknown style: {style}")
 
-    headers = {"Authorization": f"Bearer {HF_TOKEN}", "Content-Type": "application/json"}
-    try:
-        async with httpx.AsyncClient(timeout=180) as c:
-            r = await c.post(f"{IMG_BASE}/{provider}/{model}", headers=headers, json=params)
-    except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=502)
+    body = {"inputs": prompt[:1500],
+            "parameters": {"width": 1024, "height": 1024,
+                           "num_inference_steps": 28}}
+    r = await client.post(f"{ROUTER}/{IMAGE_MODELS[style]}", headers=AUTH, json=body)
 
-    if r.status_code != 200:
-        return JSONResponse({"error": r.text[:400]}, status_code=502)
+    if r.status_code >= 400:
+        return JSONResponse({"error": r.text[:500]}, status_code=r.status_code)
 
-    ct = r.headers.get("content-type", "image/png")
-    if ct.startswith("image/"):
-        import base64
-        return {"data_uri": f"data:{ct};base64," + base64.b64encode(r.content).decode()}
-    try:
-        url = r.json()["images"][0]["url"]
-        return {"url": url}
-    except Exception:
-        return JSONResponse({"error": "unexpected image response"}, status_code=502)
+    ctype = r.headers.get("content-type", "")
+    if "application/json" in ctype:
+        imgs = (r.json().get("images") or [])
+        first = imgs[0] if imgs else {}
+        link = first.get("url") if isinstance(first, dict) else first
+        if not link:
+            return JSONResponse({"error": "no image in upstream reply"}, 502)
+        return {"url": link}
+    return Response(r.content, media_type=ctype or "image/png")
 
-app.mount("/", StaticFiles(directory=".", html=True), name="static")
+
+app.mount("/", StaticFiles(directory="static", html=True), name="static")
