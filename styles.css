@@ -407,6 +407,7 @@ body {
 }
 
 .prompt-input {
+  min-width: 0;
   flex: 1;
   border: none;
   outline: none;
