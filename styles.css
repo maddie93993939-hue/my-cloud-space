@@ -470,3 +470,25 @@ body {
     opacity: 1;
   }
 }
+
+/* ---- stage 2: mode bar + generated images ---- */
+#mode-bar {
+  display: flex; gap: 6px; padding: 0 14px 8px;
+  max-width: 780px; margin: 0 auto; width: 100%;
+  overflow-x: auto; scrollbar-width: none;
+}
+#mode-bar::-webkit-scrollbar { display: none; }
+.mode-chip {
+  flex: 0 0 auto; border: 1px solid rgba(20,60,120,.16);
+  background: rgba(255,255,255,.72); color: #24405f;
+  font: inherit; font-size: 13px; padding: 6px 14px;
+  border-radius: 999px; cursor: pointer; transition: all .16s ease;
+}
+.mode-chip.active {
+  background: #24405f; color: #fff; border-color: #24405f;
+}
+.msg-image {
+  display: block; max-width: min(320px, 78vw); width: 100%;
+  border-radius: 14px; margin: 2px 0 6px;
+  box-shadow: 0 6px 22px rgba(20,40,80,.14);
+}
